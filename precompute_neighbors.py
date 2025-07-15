@@ -30,6 +30,7 @@ neighbors_collection = db["user_neighbors"]
 
 # === Load data ===
 users_df, name_to_id, id_to_name = reload_users(collections["users"])
+model_handler.add_missing_user_vectors(users_df)
 labels = ["cares_about_food_quality", "cares_about_service_speed", "cares_about_price", "cares_about_cleanliness"]
 
 restaurant_name_to_id = {

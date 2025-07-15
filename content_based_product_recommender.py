@@ -51,8 +51,8 @@ class ContentBasedProductRecommender:
         df["_id"] = df["_id"].astype(str)
         df["restaurantId"] = df["restaurantId"].astype(str)
         # Add category_name column
-        if 'category' in df.columns:
-            df['category_name'] = df['category'].apply(lambda cid: self.category_id_to_name.get(str(cid), 'Unknown'))
+        if 'categoryId' in df.columns:
+            df['category_name'] = df['categoryId'].apply(lambda cid: self.category_id_to_name.get(str(cid), 'Unknown'))
         df["CleanText"] = df["description"].apply(self._preprocess_text)
         df["PriceValue"] = pd.to_numeric(df["pricePostCom"], errors='coerce')
         df = df.dropna(subset=["PriceValue"])

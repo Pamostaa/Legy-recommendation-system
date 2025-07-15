@@ -6,7 +6,7 @@ import logging
 from bson import ObjectId
 import traceback
 
-logging.basicConfig(level=logging.DEBUG, format="%(asctime)s - %(levelname)s - %(message)s")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
 class CollaborativeEngine:
     def __init__(self, model_handler, collections, id_to_vector, name_to_id, id_to_name, labels,
@@ -51,7 +51,7 @@ class CollaborativeEngine:
 
     def rebuild_user_profile(self, user_id):
         user_name = self.id_to_name.get(user_id, user_id)
-        user_reviews = list(self.reviews_col.find({"User": user_name}))
+        user_reviews = list(self.reviews_col.find({"userId": user_name}))
         if not user_reviews:
             logging.warning(f"No reviews found for user {user_name}")
             return False

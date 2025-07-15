@@ -15,8 +15,8 @@ class ProductRepository:
     def _load_products(self):
         products = self.get_all_products()
         df = pd.DataFrame(products)
-        if 'category' in df.columns:
-            df['category_name'] = df['category'].apply(lambda cid: self.category_id_to_name.get(str(cid), 'Unknown'))
+        if 'categoryId' in df.columns:
+            df['category_name'] = df['categoryId'].apply(lambda cid: self.category_id_to_name.get(str(cid), 'Unknown'))
         return df
 
     def _random_fallback(self, df: pd.DataFrame, top_n: int) -> List[dict]:

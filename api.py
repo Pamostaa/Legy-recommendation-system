@@ -11,6 +11,8 @@ import time
 from pymongo.errors import ConnectionFailure
 from kafka import KafkaProducer
 import json
+from bson import DBRef
+
 
 # ========== App components ==========
 from data_loader import get_mongo_client, get_collections, reload_users, resolve_user
@@ -34,7 +36,7 @@ ALPHA = config.get("alpha", 0.01)
 LAMBDA_MMR = config.get("lambda_mmr", 0.7)
 LIKE_WEIGHT = config.get("feedback_weights", {}).get("like_weight", 0.1)
 DISLIKE_PENALTY = config.get("feedback_weights", {}).get("dislike_penalty", 0.2)
-KAFKA_BROKERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092")
+KAFKA_BROKERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
 
 # ========== Ensure model files are available ==========
 ensure_model_files()
@@ -44,7 +46,7 @@ CORS(app)
 
 # ========== Logging ==========
 logging.basicConfig(
-    level=logging.DEBUG,
+    level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s",
     handlers=[logging.StreamHandler()]
 )
@@ -180,16 +182,24 @@ def oid_list(ids):
 
 def clean_doc(doc):
     try:
-        doc_copy = doc.copy()
-        doc_copy["_id"] = str(doc_copy["_id"])
-        if "restaurantId" in doc_copy:
-            doc_copy["restaurantId"] = str(doc_copy["restaurantId"])
-        if "restaurant_Id" in doc_copy:
-            doc_copy["restaurant_Id"] = str(doc_copy["restaurant_Id"])
-        return doc_copy
+        def clean_value(value):
+            if isinstance(value, ObjectId):
+                return str(value)
+            if isinstance(value, DBRef):
+                return str(value.id)  # OR: return None to remove
+            if isinstance(value, list):
+                return [clean_value(v) for v in value]
+            if isinstance(value, dict):
+                return {k: clean_value(v) for k, v in value.items()}
+            return value
+
+        cleaned = {k: clean_value(v) for k, v in doc.items()}
+        return cleaned
+
     except Exception as e:
         logging.error(f"Error in clean_doc: {str(e)}", exc_info=True)
         return None
+
 
 def save_recommendations(user_id: str, rec_type: str, payload: dict):
     try:
@@ -219,7 +229,7 @@ def generate_restaurants():
 
     try:
         logging.debug(f"Calling orchestrator.get_recommendations for user_id: '{user_id}'")
-        res = orchestrator.get_recommendations(user_id, top_n=5)
+        res = orchestrator.get_recommendations(user_id, top_n=5, allow_fallback=False)
         logging.debug(f"Orchestrator response for user {user_id}: {res}")
         if not res or not res.get("Recommendations"):
             logging.warning(f"No recommendations generated for user {user_id}")
@@ -236,15 +246,6 @@ def generate_restaurants():
         logging.debug(f"Payload: {payload}")
         
         save_recommendations(user_id, "restaurant", payload)
-        try:
-            send_kafka_message("recommendation_requests", {
-                "user_id": user_id,
-                "type": "restaurant",
-                "result": payload
-            })
-        except Exception as e:
-            logging.error(f"Kafka send failed for user {user_id}: {str(e)}", exc_info=True)
-        
         return jsonify(payload), 200
     except Exception as e:
         logging.error(f"Error generating restaurant recommendations for user {user_id}: {str(e)}", exc_info=True)
@@ -282,27 +283,40 @@ def generate_products():
                     continue
                 if len(product_list) != 5:
                     logging.warning(f"Expected 5 products for {rest_name}, got {len(product_list)}")
+
                 rest_id = next((rid for name, rid in res["Recommendations"] if name.lower() == rest_name.lower()), None)
                 if not rest_id:
                     logging.warning(f"No restaurant ID found for {rest_name}")
                     continue
+
                 prod_ids = [str(pid) for pid in product_list if pid and ObjectId.is_valid(str(pid))]
                 if not prod_ids:
                     logging.warning(f"No valid product IDs for {rest_name}: {product_list}")
                     continue
+
                 logging.debug(f"Querying products for IDs: {prod_ids}")
                 docs = list(products.find({"_id": {"$in": oid_list(prod_ids)}}))
                 if not docs:
                     logging.warning(f"No products found for IDs: {prod_ids}")
                     continue
+
                 cleaned_docs = [d for d in (clean_doc(doc) for doc in docs) if d is not None]
+
+                # 🔍 Debug check on cleaned _id
+                for prod in cleaned_docs:
+                    logging.debug(f"[CHECK _id] Type: {type(prod.get('_id'))}, Value: {prod.get('_id')}")
+                    if isinstance(prod.get('_id'), ObjectId):
+                        logging.warning(f"[UNSERIALIZABLE _id] ObjectId found in cleaned_docs: {prod}")
+
                 if not cleaned_docs:
                     logging.warning(f"No valid cleaned documents for {rest_name}")
                     continue
+
                 product_recs.append({
                     "restaurant_id": rest_id,
                     "products": cleaned_docs
                 })
+
                 logging.debug(f"Collected {len(cleaned_docs)} products for {rest_name} (ID: {rest_id})")
             except Exception as e:
                 logging.error(f"Error processing products for {rest_name}: {str(e)}", exc_info=True)
@@ -314,21 +328,15 @@ def generate_products():
 
         payload = {"RecommendedProducts": product_recs}
         logging.debug(f"Product payload: {payload}")
-        
+
         save_recommendations(user_id, "product", payload)
-        try:
-            send_kafka_message("recommendation_requests", {
-                "user_id": user_id,
-                "type": "product",
-                "result": payload
-            })
-        except Exception as e:
-            logging.error(f"Kafka send failed for user {user_id}: {str(e)}", exc_info=True)
 
         return jsonify(payload), 200
+
     except Exception as e:
         logging.error(f"Error generating product recommendations for user {user_id}: {str(e)}", exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
+
 
 @app.route("/stored/recommendations/restaurants")
 def stored_restaurants():
