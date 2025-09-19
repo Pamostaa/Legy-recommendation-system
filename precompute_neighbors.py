@@ -52,7 +52,7 @@ engine = CollaborativeEngine(
 def process_user(user_id):
     try:
         if neighbors_collection.find_one({"user_id": user_id}):
-            print(f"⏭️ Skipping already processed user {user_id}")
+            print(f"⏭ Skipping already processed user {user_id}")
             return
 
         neighbors = engine.get_top_neighbors(user_id, top_n=10)
@@ -65,10 +65,10 @@ def process_user(user_id):
             "neighbors": [{"user_id": n_id, "score": float(sim)} for n_id, sim in neighbors]
         }
         neighbors_collection.insert_one(doc)
-        print(f"✅ Saved neighbors for user {user_id}")
+        print(f"Saved neighbors for user {user_id}")
 
     except Exception as e:
-        print(f"❌ Error with user {user_id}: {e}")
+        print(f" Error with user {user_id}: {e}")
 
 # === Run in parallel ===
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import traceback
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
+
 class CollaborativeEngine:
     def __init__(self, model_handler, collections, id_to_vector, name_to_id, id_to_name, labels,
                  restaurant_name_to_id, order_repository, product_repository, alpha=0.01):
@@ -37,36 +38,60 @@ class CollaborativeEngine:
                 "User Rating": "UserRating",
                 "createdAt": "CreatedAt"
             }, inplace=True)
+
             # Convert Rating to numeric, handling commas
             if 'score' in self.ratings.columns:
-                self.ratings['score'] = pd.to_numeric(self.ratings['score'].str.replace(',', '.'), errors='coerce')
+                self.ratings['score'] = pd.to_numeric(
+                    self.ratings['score'].astype(str).str.replace(',', '.'),
+                    errors='coerce'
+                )
                 self.ratings['Rating'] = self.ratings['score']
+
             if 'CreatedAt' in self.ratings.columns:
                 self.ratings['CreatedAt'] = pd.to_datetime(self.ratings['CreatedAt'], errors='coerce')
             else:
                 self.ratings['CreatedAt'] = pd.NaT
+
             # Remove duplicate columns
             self.ratings = self.ratings.loc[:, ~self.ratings.columns.duplicated()]
             logging.debug(f"Ratings columns after rename: {self.ratings.columns.tolist()}")
 
-    def rebuild_user_profile(self, user_id):
-        user_name = self.id_to_name.get(user_id, user_id)
-        user_reviews = list(self.reviews_col.find({"userId": user_name}))
-        if not user_reviews:
-            logging.warning(f"No reviews found for user {user_name}")
-            return False
-
+    def rebuild_user_profile(self, user_id: str) -> bool:
+        """
+        Rebuild the user profile vector from reviews.
+        Works with both UUID userId (from Mongo) and username (fallback).
+        """
         try:
-            vectors = [self.model_handler.compute_vector(r["Review"]) for r in user_reviews if r.get("Review")]
-            if not vectors:
-                logging.warning(f"No valid review vectors for user {user_name}")
+            # If user_id is actually a username, resolve it
+            real_user_id = self.name_to_id.get(user_id, user_id)
+
+            # Query reviews by the resolved userId
+            user_reviews = list(self.reviews_col.find({"userId": real_user_id}))
+            if not user_reviews:
+                logging.warning(f"No reviews found for user {real_user_id}")
                 return False
 
+            # Compute vectors from review text or comments
+            vectors = []
+            for r in user_reviews:
+                review_text = r.get("Review") or r.get("comment")  # support both fields
+                if review_text:
+                    vec = self.model_handler.compute_vector(review_text)
+                    if vec is not None:
+                        vectors.append(vec)
+
+            if not vectors:
+                logging.warning(f"No valid review vectors for user {real_user_id}")
+                return False
+
+            # Average vector
             mean_vector = np.mean(vectors, axis=0)
-            self.id_to_vector[user_id] = mean_vector
+            self.id_to_vector[user_id] = mean_vector  # store under original ID
             self.model_handler.save_vectors()
-            logging.debug(f"Rebuilt profile for user {user_id}")
+
+            logging.debug(f"✅ Rebuilt profile for user {user_id} (resolved: {real_user_id})")
             return True
+
         except Exception as e:
             logging.error(f"Error rebuilding profile for user {user_id}: {str(e)}\n{traceback.format_exc()}")
             return False
@@ -99,10 +124,7 @@ class CollaborativeEngine:
     def recommend_restaurants(self, user_id, top_n=5):
         try:
             top_n = min(top_n, self.MAX_RECOMMENDATIONS)
-            user_name = self.id_to_name.get(user_id, None)
-            if not user_name:
-                logging.warning(f"No username found for user_id {user_id}")
-                return None, []
+            user_name = self.id_to_name.get(user_id, user_id)  # fallback to raw ID
             now = datetime.now()
 
             if user_id not in self.id_to_vector:
@@ -127,6 +149,7 @@ class CollaborativeEngine:
             rating_col = "RestaurantId" if "RestaurantId" in self.ratings.columns else "restaurantId"
             user_rated = set(self.ratings[self.ratings["User"] == user_name][rating_col])
             logging.debug(f"Restaurants rated by user {user_name}: {user_rated}")
+
             neighbor_names = [self.id_to_name.get(uid, uid) for uid in neighbors]
             neighbor_ratings = self.ratings[self.ratings["User"].isin(neighbor_names)].copy()
             logging.debug(f"Neighbor ratings shape: {neighbor_ratings.shape}")
@@ -134,13 +157,17 @@ class CollaborativeEngine:
                 logging.warning(f"No ratings from neighbors {neighbor_names}")
                 return None, []
 
-            neighbor_ratings['decay_factor'] = neighbor_ratings['CreatedAt'].apply(lambda x: self.apply_time_decay(x, now))
+            neighbor_ratings['decay_factor'] = neighbor_ratings['CreatedAt'].apply(
+                lambda x: self.apply_time_decay(x, now)
+            )
             neighbor_ratings['WeightedRating'] = neighbor_ratings['UserRating'] * neighbor_ratings['decay_factor']
 
             recs = neighbor_ratings[~neighbor_ratings[rating_col].isin(user_rated)]
             logging.debug(f"Filtered neighbor ratings shape: {recs.shape}")
-            top_restaurants = recs.groupby(rating_col)["WeightedRating"].mean().reset_index().sort_values(by="WeightedRating", ascending=False)
-            top_restaurants = top_restaurants.head(top_n)
+
+            top_restaurants = recs.groupby(rating_col)["WeightedRating"].mean().reset_index() \
+                .sort_values(by="WeightedRating", ascending=False).head(top_n)
+
             if not top_restaurants.empty:
                 logging.debug(f"Top restaurants for user {user_id}: {top_restaurants.to_dict()}")
                 return top_restaurants, sorted_similar
@@ -161,8 +188,7 @@ class CollaborativeEngine:
 
             user_vector = self.id_to_vector[user_id].reshape(1, -1)
             similarities = []
-            vector_items = list(self.id_to_vector.items())
-            for other_id, other_vector in vector_items:
+            for other_id, other_vector in self.id_to_vector.items():
                 if other_id == user_id:
                     continue
                 score = cosine_similarity(user_vector, other_vector.reshape(1, -1))[0][0]

@@ -5,28 +5,22 @@ import logging
 import yaml
 from bson import ObjectId
 
+
 logging.basicConfig(level=logging.DEBUG, format="%(asctime)s - %(levelname)s - %(message)s")
 
-def get_mongo_client(uri=None):
-    if uri is None:
-        uri = os.getenv("MONGO_URI")
-        logging.debug(f"MONGO_URI from environment: {uri}")
-        if not uri:
-            # Try to load from config.yaml
-            try:
-                with open("config.yaml") as f:
-                    config = yaml.safe_load(f)
-                    uri = config.get("mongo_uri")
-                    logging.debug(f"MONGO_URI from config.yaml: {uri}")
-            except Exception as e:
-                logging.error(f"Could not load mongo_uri from config.yaml: {str(e)}")
-        if not uri:
-            # Fallback to default cluster URI
-            uri = "mongodb://legy:legy123@mongo:27017/leggydb?authSource=admin"
-            logging.debug(f"Using fallback MONGO_URI: {uri}")
-    if not uri.startswith(("mongodb://", "mongodb+srv://")):
-        logging.error(f"Invalid URI scheme: URI must begin with 'mongodb://' or 'mongodb+srv://', got {uri}")
-        raise ValueError(f"Invalid URI scheme: {uri}")
+def get_mongo_client():
+    try:
+        with open("config.yaml") as f:
+            config = yaml.safe_load(f)
+            uri = config.get("mongo_uri")
+            logging.debug(f"MONGO_URI from config.yaml: {uri}")
+    except Exception as e:
+        logging.error(f"Could not load mongo_uri from config.yaml: {str(e)}")
+        raise
+
+    if not uri or not uri.startswith(("mongodb://", "mongodb+srv://")):
+        raise ValueError(f"Invalid or missing mongo_uri in config.yaml: {uri}")
+
     try:
         client = MongoClient(uri)
         client.admin.command("ping")
@@ -39,11 +33,19 @@ def get_mongo_client(uri=None):
 
 def get_collections(client):
     try:
-        db = client["leggydb"]
+        with open("config.yaml") as f:
+            config = yaml.safe_load(f)
+        db_name = config.get("database_name", "leggydb")  # fallback for local
+        db = client[db_name]
         logging.debug(f"Using database: {db.name}")
+
         collections = db.list_collection_names()
-        logging.debug(f"Available collections in leggydb: {collections}")
-        expected = ["avis-restaurant", "users", "restaurants", "products", "orders", "Category", "restaurant_reactions", "user_neighbors"]
+        logging.debug(f"Available collections in {db_name}: {collections}")
+
+        expected = [
+            "avis-restaurant", "users", "restaurants", "products", "orders",
+            "Category", "restaurant_reactions", "user_neighbors"
+        ]
         missing = [col for col in expected if col not in collections]
         if missing:
             logging.warning(f"Missing collections: {missing}")
@@ -62,6 +64,7 @@ def get_collections(client):
     except Exception as e:
         logging.error(f"Error getting collections: {str(e)}", exc_info=True)
         raise
+
 
 def reload_users(users_col):
     try:

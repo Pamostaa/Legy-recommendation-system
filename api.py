@@ -36,8 +36,8 @@ ALPHA = config.get("alpha", 0.01)
 LAMBDA_MMR = config.get("lambda_mmr", 0.7)
 LIKE_WEIGHT = config.get("feedback_weights", {}).get("like_weight", 0.1)
 DISLIKE_PENALTY = config.get("feedback_weights", {}).get("dislike_penalty", 0.2)
-KAFKA_BROKERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
-
+MONGO_URI = config["mongo_uri"]
+KAFKA_BROKERS = config["kafka_brokers"]
 # ========== Ensure model files are available ==========
 ensure_model_files()
 
@@ -58,7 +58,6 @@ def connect_mongo(retries=5, delay=5):
             client = get_mongo_client()
             client.admin.command("ping")
             logging.info("MongoDB connection successful")
-            logging.debug(f"Databases available: {client.list_database_names()}")
             return client
         except ConnectionFailure as e:
             logging.error(f"MongoDB connection attempt {attempt+1} failed: {str(e)}")
@@ -66,24 +65,6 @@ def connect_mongo(retries=5, delay=5):
                 time.sleep(delay)
             else:
                 logging.error(f"Error: MongoDB connection failed after {retries} attempts: {str(e)}")
-                raise
-
-# ========== Kafka ==========
-def get_kafka_producer(bootstrap_servers, retries=5, delay=5):
-    for attempt in range(retries):
-        try:
-            producer = KafkaProducer(
-                bootstrap_servers=bootstrap_servers,
-                value_serializer=lambda v: json.dumps(v).encode('utf-8')
-            )
-            logging.info("Kafka producer connected successfully")
-            return producer
-        except Exception as e:
-            logging.error(f"Kafka connection attempt {attempt+1} failed: {str(e)}")
-            if attempt < retries - 1:
-                time.sleep(delay)
-            else:
-                logging.error(f"Error: Kafka connection failed after {retries} attempts: {str(e)}")
                 raise
 
 client = connect_mongo()
@@ -160,17 +141,6 @@ orchestrator = RecommendationOrchestrator(
     like_weight=LIKE_WEIGHT,
     dislike_penalty=DISLIKE_PENALTY,
 )
-
-# ========== Kafka Producer ==========
-producer = get_kafka_producer(KAFKA_BROKERS)
-
-def send_kafka_message(topic, message):
-    try:
-        producer.send(topic, message)
-        producer.flush()
-        logging.debug(f"Sent Kafka message to {topic}: {message}")
-    except Exception as e:
-        logging.error(f"Failed to send Kafka message: {str(e)}", exc_info=True)
 
 # ========== Helpers ==========
 def oid_list(ids):

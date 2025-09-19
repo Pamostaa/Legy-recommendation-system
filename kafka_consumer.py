@@ -9,8 +9,8 @@ from product_repository import ProductRepository
 from order_repository import OrderRepository
 import logging
 import time
-import os
 import traceback
+import yaml
 
 # ========== Logging ==========
 logging.basicConfig(
@@ -19,20 +19,23 @@ logging.basicConfig(
     handlers=[logging.StreamHandler()]
 )
 
+# === Load config.yaml ===
+with open("config.yaml") as f:
+    config = yaml.safe_load(f)
+
 logging.getLogger("kafka").setLevel(logging.WARNING)
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 
-# ========== Config ==========
-KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
-MONGO_URI = os.getenv("MONGO_URI", "mongodb://legy:legy123@mongo:27017/leggydb?authSource=admin")
+MONGO_URI = config.get("mongo_uri")
+KAFKA_BOOTSTRAP_SERVERS = config.get("kafka_brokers")
 
 # ========== Connection Functions ==========
-def connect_mongo(uri, retries=5, delay=5):
+def connect_mongo(retries=5, delay=5):
     for attempt in range(retries):
         try:
-            client = get_mongo_client(uri)
+            client = get_mongo_client()
             client.admin.command("ping")
-            logging.info("MongoDB connection successful")
+            logging.info("✅ MongoDB connection successful")
             return client
         except ConnectionFailure as e:
             logging.error(f"MongoDB connection attempt {attempt + 1} failed: {str(e)}")
@@ -51,7 +54,7 @@ def connect_kafka(topic, brokers, group_id, retries=5, delay=5):
                 auto_offset_reset='earliest',
                 value_deserializer=lambda x: json.loads(x.decode('utf-8'))
             )
-            logging.info("Kafka consumer connected successfully")
+            logging.info("✅ Kafka consumer connected successfully")
             return consumer
         except Exception as e:
             logging.error(f"Kafka connection attempt {attempt + 1} failed: {str(e)}")
@@ -61,8 +64,9 @@ def connect_kafka(topic, brokers, group_id, retries=5, delay=5):
                 exit(1)
 
 # ========== Initialization ==========
-mongo_client = connect_mongo(MONGO_URI)
-db = mongo_client["leggydb"]
+mongo_client = connect_mongo()
+db = mongo_client[config.get("database_name")]
+logging.info(f"Using database: {db.name}")
 collections = get_collections(mongo_client)
 neighbors_col = db["user_neighbors"]
 
@@ -71,8 +75,8 @@ if "user_recommendations" not in db.list_collection_names():
     logging.info("Created user_recommendations collection")
 
 # ========== Model & Engines ==========
-model_path = "models/bert_preference_model"
-vectors_path = "models/user_vectors.pkl"
+model_path = config.get("model_path", "models/bert_preference_model")
+vectors_path = config.get("vectors_path", "models/user_vectors.pkl")
 
 model_handler = BERTModelHandler(model_path, vectors_path)
 users_df, name_to_id, id_to_name = reload_users(collections["users"])
@@ -93,18 +97,22 @@ engine = CollaborativeEngine(
 )
 
 # ========== Kafka Consumer ==========
-consumer = connect_kafka('recommendation_requests', KAFKA_BOOTSTRAP_SERVERS, 'recommender-logger')
+consumer = connect_kafka('recommendation_requests', KAFKA_BOOTSTRAP_SERVERS, 'flask-recommender')
+logging.info("Subscribed to topic 'recommendation_requests' with group 'flask-recommender'")
 
-print("Kafka consumer listening for recommendation_requests...")
+print("📥 Kafka consumer listening for recommendation_requests...")
 
 for msg in consumer:
     logging.debug(f"Received Kafka message: {msg.value}")
-    print("\U0001F4E5 Received Kafka message:", msg.value)
+    print("📥 Received Kafka message:", msg.value)
 
-    user_id = msg.value.get("user_id")
-    if not user_id:
+    raw_user_id = msg.value.get("user_id")
+    if not raw_user_id:
         logging.error("❌ No user_id in Kafka message")
         continue
+
+    # Resolve if it’s a username
+    user_id = name_to_id.get(raw_user_id, raw_user_id)
 
     try:
         # === Rebuild vector from both reviews and orders ===
